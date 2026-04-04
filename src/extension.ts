@@ -6,6 +6,13 @@ const COMMAND_SET_COOKIE = "ollamaCloudUsage.setCookie";
 const COMMAND_CLEAR_COOKIE = "ollamaCloudUsage.clearCookie";
 const COMMAND_OPEN_SETTINGS = "ollamaCloudUsage.openSettings";
 const EXTENSION_SETTINGS_QUERY = "@ext:local-dev.ollama-cloud-usage";
+const REFRESH_INTERVAL_MINUTES_SETTING = "refreshIntervalMinutes";
+const LEGACY_REFRESH_INTERVAL_SECONDS_SETTING = "refreshIntervalSeconds";
+const DEFAULT_REFRESH_INTERVAL_MINUTES = 5;
+const MANUAL_REFRESH_INTERVAL_MINUTES = 0;
+const DEFAULT_STATUS_BAR_PRIORITY = 0;
+const REFRESH_PROMPT_MANUAL = "Manual";
+const REFRESH_PROMPT_SCHEDULED = "Scheduled";
 
 type UsageResult = {
   session?: string;
@@ -15,22 +22,22 @@ type UsageResult = {
 class OllamaCloudUsageExtension {
   private statusBarItem!: vscode.StatusBarItem;
   private refreshTimer: NodeJS.Timeout | undefined;
+  private hasPromptedForRefreshIntervalThisSession = false;
 
   constructor(private readonly context: vscode.ExtensionContext) {}
 
   public async activate(): Promise<void> {
+    await this.migrateLegacyRefreshIntervalSetting();
     this.createStatusBar();
     this.registerCommands();
+    await this.ensureRefreshIntervalPreference();
     this.registerConfigWatcher();
     await this.refresh();
     this.startTimer();
   }
 
   public dispose(): void {
-    if (this.refreshTimer) {
-      clearInterval(this.refreshTimer);
-      this.refreshTimer = undefined;
-    }
+    this.stopTimer();
     this.statusBarItem?.dispose();
   }
 
@@ -39,8 +46,8 @@ class OllamaCloudUsageExtension {
   }
 
   private createStatusBar(): void {
-    const alignmentSetting = this.config.get<string>("statusBarAlignment", "left");
-    const priority = this.config.get<number>("statusBarPriority", 100);
+    const alignmentSetting = this.config.get<string>("statusBarAlignment", "right");
+    const priority = this.config.get<number>("statusBarPriority", DEFAULT_STATUS_BAR_PRIORITY);
     const alignment =
       alignmentSetting === "right"
         ? vscode.StatusBarAlignment.Right
@@ -50,18 +57,16 @@ class OllamaCloudUsageExtension {
     this.statusBarItem.name = "Ollama Cloud Usage";
     this.statusBarItem.command = COMMAND_REFRESH;
     this.statusBarItem.text = "$(sync~spin) Ollama...";
-    this.statusBarItem.tooltip = new vscode.MarkdownString(
-      [
-        "**Ollama Cloud Usage**",
-        "",
-        "Click to refresh.",
-        "",
-        "Commands:",
-        "- `Ollama Cloud Usage: Set Session Cookie`",
-        "- `Ollama Cloud Usage: Clear Session Cookie`",
-        "- `Ollama Cloud Usage: Open Settings`"
-      ].join("\n")
-    );
+    this.statusBarItem.tooltip = this.createTooltip([
+      "**Ollama Cloud Usage**",
+      "",
+      this.getRefreshBehaviorMessage(),
+      "",
+      "Commands:",
+      "- `Ollama Cloud Usage: Set Session Cookie`",
+      "- `Ollama Cloud Usage: Clear Session Cookie`",
+      "- `Ollama Cloud Usage: Open Settings`"
+    ]);
     this.statusBarItem.show();
   }
 
@@ -91,21 +96,141 @@ class OllamaCloudUsageExtension {
 
         this.statusBarItem.dispose();
         this.createStatusBar();
-        this.startTimer();
+
+        const didPersistChoice = await this.ensureRefreshIntervalPreference();
+        if (didPersistChoice) {
+          return;
+        }
+
         await this.refresh();
+        this.startTimer();
       })
     );
   }
 
-  private startTimer(): void {
+  private stopTimer(): void {
     if (this.refreshTimer) {
       clearInterval(this.refreshTimer);
+      this.refreshTimer = undefined;
+    }
+  }
+
+  private startTimer(): void {
+    this.stopTimer();
+
+    const minutes = this.getRefreshIntervalMinutes();
+    if (minutes <= MANUAL_REFRESH_INTERVAL_MINUTES) {
+      return;
     }
 
-    const seconds = this.config.get<number>("refreshIntervalSeconds", 60);
     this.refreshTimer = setInterval(() => {
       void this.refresh();
-    }, seconds * 1000);
+    }, minutes * 60 * 1000);
+  }
+
+  private getRefreshIntervalMinutes(): number {
+    const configured = this.config.get<number>(REFRESH_INTERVAL_MINUTES_SETTING, DEFAULT_REFRESH_INTERVAL_MINUTES);
+    return Number.isFinite(configured) ? configured : DEFAULT_REFRESH_INTERVAL_MINUTES;
+  }
+
+  private getRefreshBehaviorMessage(): string {
+    const minutes = this.getRefreshIntervalMinutes();
+    if (minutes <= MANUAL_REFRESH_INTERVAL_MINUTES) {
+      return "Auto-refresh disabled. Click to refresh.";
+    }
+
+    return `Auto-refresh every ${minutes} minute${minutes === 1 ? "" : "s"}. Click to refresh now.`;
+  }
+
+  private hasExplicitRefreshIntervalSetting(): boolean {
+    const inspected = this.config.inspect<number>(REFRESH_INTERVAL_MINUTES_SETTING);
+    if (!inspected) {
+      return false;
+    }
+
+    return [
+      inspected.globalValue,
+      inspected.workspaceValue,
+      inspected.workspaceFolderValue,
+      inspected.globalLanguageValue,
+      inspected.workspaceLanguageValue,
+      inspected.workspaceFolderLanguageValue
+    ].some((value) => value !== undefined);
+  }
+
+  private convertLegacySecondsToMinutes(seconds: number): number {
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+      return MANUAL_REFRESH_INTERVAL_MINUTES;
+    }
+
+    return Math.max(1, Math.ceil(seconds / 60));
+  }
+
+  private async migrateLegacyRefreshIntervalSetting(): Promise<void> {
+    if (this.hasExplicitRefreshIntervalSetting()) {
+      return;
+    }
+
+    const legacySetting = this.config.inspect<number>(LEGACY_REFRESH_INTERVAL_SECONDS_SETTING);
+    if (!legacySetting) {
+      return;
+    }
+
+    if (legacySetting.globalValue !== undefined) {
+      await this.config.update(
+        REFRESH_INTERVAL_MINUTES_SETTING,
+        this.convertLegacySecondsToMinutes(legacySetting.globalValue),
+        vscode.ConfigurationTarget.Global
+      );
+      return;
+    }
+
+    if (legacySetting.workspaceValue !== undefined) {
+      await this.config.update(
+        REFRESH_INTERVAL_MINUTES_SETTING,
+        this.convertLegacySecondsToMinutes(legacySetting.workspaceValue),
+        vscode.ConfigurationTarget.Workspace
+      );
+    }
+  }
+
+  private async ensureRefreshIntervalPreference(): Promise<boolean> {
+    if (this.hasPromptedForRefreshIntervalThisSession) {
+      return false;
+    }
+
+    const cookie = await this.getCookie();
+    if (!cookie || this.hasExplicitRefreshIntervalSetting()) {
+      return false;
+    }
+
+    this.hasPromptedForRefreshIntervalThisSession = true;
+
+    const selection = await vscode.window.showInformationMessage(
+      "Choose how Ollama Cloud Usage should refresh by default.",
+      REFRESH_PROMPT_MANUAL,
+      REFRESH_PROMPT_SCHEDULED
+    );
+
+    if (selection === REFRESH_PROMPT_MANUAL) {
+      await this.config.update(
+        REFRESH_INTERVAL_MINUTES_SETTING,
+        MANUAL_REFRESH_INTERVAL_MINUTES,
+        vscode.ConfigurationTarget.Global
+      );
+      return true;
+    }
+
+    if (selection === REFRESH_PROMPT_SCHEDULED) {
+      await this.config.update(
+        REFRESH_INTERVAL_MINUTES_SETTING,
+        DEFAULT_REFRESH_INTERVAL_MINUTES,
+        vscode.ConfigurationTarget.Global
+      );
+      return true;
+    }
+
+    return false;
   }
 
   private async setCookieInteractively(): Promise<void> {
@@ -126,13 +251,19 @@ class OllamaCloudUsageExtension {
 
     await this.context.secrets.store(SECRET_KEY, value.trim());
     vscode.window.showInformationMessage("Ollama session cookie saved securely.");
+
+    const didPersistChoice = await this.ensureRefreshIntervalPreference();
+    if (didPersistChoice) {
+      return;
+    }
+
     await this.refresh(true);
+    this.startTimer();
   }
 
   private async clearCookie(): Promise<void> {
     await this.context.secrets.delete(SECRET_KEY);
-    this.statusBarItem.text = "$(key) Ollama: set cookie";
-    this.statusBarItem.tooltip = "No Ollama session cookie saved. Run 'Ollama Cloud Usage: Set Session Cookie'.";
+    this.setMissingCookieStatusBar();
     vscode.window.showInformationMessage("Ollama session cookie cleared.");
   }
 
@@ -140,25 +271,41 @@ class OllamaCloudUsageExtension {
     return this.context.secrets.get(SECRET_KEY);
   }
 
+  private setMissingCookieStatusBar(): void {
+    this.statusBarItem.text = "$(key) Ollama: set cookie";
+    this.statusBarItem.tooltip = this.createTooltip([
+      "**Ollama Cloud Usage**",
+      "",
+      "No saved session cookie found.",
+      "",
+      this.getRefreshBehaviorMessage(),
+      "",
+      "Run **Ollama Cloud Usage: Set Session Cookie** from the Command Palette."
+    ]);
+  }
+
+  private createTooltip(lines: string[]): vscode.MarkdownString {
+    const tooltip = new vscode.MarkdownString(lines.join("\n"));
+    tooltip.isTrusted = false;
+    return tooltip;
+  }
+
   private async refresh(showMessages = false): Promise<void> {
     try {
       const cookie = await this.getCookie();
       if (!cookie) {
-        this.statusBarItem.text = "$(key) Ollama: set cookie";
-        this.statusBarItem.tooltip = new vscode.MarkdownString(
-          [
-            "**Ollama Cloud Usage**",
-            "",
-            "No saved session cookie found.",
-            "",
-            "Run **Ollama Cloud Usage: Set Session Cookie** from the Command Palette."
-          ].join("\n")
-        );
+        this.setMissingCookieStatusBar();
         return;
       }
 
       this.statusBarItem.text = "$(sync~spin) Ollama...";
-      this.statusBarItem.tooltip = "Refreshing Ollama Cloud usage...";
+      this.statusBarItem.tooltip = this.createTooltip([
+        "**Ollama Cloud Usage**",
+        "",
+        "Refreshing Ollama Cloud usage...",
+        "",
+        this.getRefreshBehaviorMessage()
+      ]);
 
       const result = await this.fetchUsage(cookie);
       this.updateStatusBar(result);
@@ -171,20 +318,20 @@ class OllamaCloudUsageExtension {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.statusBarItem.text = "$(warning) Ollama error";
-      this.statusBarItem.tooltip = new vscode.MarkdownString(
-        [
-          "**Ollama Cloud Usage Error**",
-          "",
-          "```",
-          message,
-          "```",
-          "",
-          "Common causes:",
-          "- Expired session cookie",
-          "- Ollama page layout changed",
-          "- Network issue"
-        ].join("\n")
-      );
+      this.statusBarItem.tooltip = this.createTooltip([
+        "**Ollama Cloud Usage Error**",
+        "",
+        "```",
+        message,
+        "```",
+        "",
+        this.getRefreshBehaviorMessage(),
+        "",
+        "Common causes:",
+        "- Expired session cookie",
+        "- Ollama page layout changed",
+        "- Network issue"
+      ]);
 
       if (showMessages) {
         vscode.window.showErrorMessage(`Ollama Cloud Usage refresh failed: ${message}`);
@@ -219,23 +366,19 @@ class OllamaCloudUsageExtension {
         break;
     }
 
-    const tooltip = new vscode.MarkdownString(
+    this.statusBarItem.tooltip = this.createTooltip(
       [
         "**Ollama Cloud Usage**",
         "",
         `- Session usage: **${session}**`,
         `- Weekly usage: **${weekly}**`,
-        shouldWarn ? `- Warning threshold reached: **${warnAtPercent}%**` : "",
+        shouldWarn ? `- Warning threshold reached: **${warnAtPercent}%**` : undefined,
         "",
-        "Click to refresh.",
+        this.getRefreshBehaviorMessage(),
         "",
         "If the values look wrong, your cookie may be expired or the page structure may have changed."
-      ]
-        .filter(Boolean)
-        .join("\n")
+      ].filter((line): line is string => line !== undefined)
     );
-    tooltip.isTrusted = false;
-    this.statusBarItem.tooltip = tooltip;
   }
 
   private async fetchUsage(cookie: string): Promise<UsageResult> {

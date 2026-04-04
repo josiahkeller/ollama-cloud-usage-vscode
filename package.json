@@ -41,11 +41,11 @@
     "configuration": {
       "title": "Ollama Cloud Usage",
       "properties": {
-        "ollamaCloudUsage.refreshIntervalSeconds": {
+        "ollamaCloudUsage.refreshIntervalMinutes": {
           "type": "number",
-          "default": 60,
-          "minimum": 10,
-          "description": "How often to refresh Ollama Cloud usage in seconds."
+          "default": 5,
+          "minimum": 0,
+          "description": "How often to refresh Ollama Cloud usage in minutes. Set to 0 to disable automatic refresh."
         },
         "ollamaCloudUsage.settingsUrl": {
           "type": "string",
@@ -61,12 +61,12 @@
         "ollamaCloudUsage.statusBarAlignment": {
           "type": "string",
           "enum": ["left", "right"],
-          "default": "left",
+          "default": "right",
           "description": "Where to place the status bar item."
         },
         "ollamaCloudUsage.statusBarPriority": {
           "type": "number",
-          "default": 100,
+          "default": 0,
           "description": "Status bar priority. Higher numbers are shown more prominently within the chosen side."
         },
         "ollamaCloudUsage.requestTimeoutMs": {

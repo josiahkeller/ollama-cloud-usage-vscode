@@ -4,9 +4,10 @@ A VS Code extension that shows current Ollama Cloud session and weekly usage in 
 
 ## What it does
 
-- Adds a status bar item in VS Code
-- Refreshes usage automatically on an interval
+- Adds a status bar item in VS Code, defaulting to the right side
+- Refreshes usage automatically on an interval in minutes, or manually when the interval is set to `0`
 - Lets you refresh manually
+- Prompts the first time you add a cookie so you can choose manual or scheduled refresh
 - Stores your `__Secure-session` cookie in VS Code SecretStorage
 - Warns when usage crosses a configurable percentage threshold
 
@@ -25,7 +26,17 @@ A VS Code extension that shows current Ollama Cloud session and weekly usage in 
 4. In the new window, open the Command Palette.
 5. Run `Ollama Cloud Usage: Set Session Cookie`.
 6. Paste the value of your `__Secure-session` cookie from `ollama.com`.
-7. The status bar should update after a refresh.
+7. Choose `Manual` or `Scheduled` when prompted for refresh behavior.
+8. The status bar should update after a refresh.
+
+## Settings notes
+
+- `ollamaCloudUsage.refreshIntervalMinutes`
+  Defaults to `5`. Set this to `0` to disable automatic refresh and require a click to update usage.
+- `ollamaCloudUsage.statusBarAlignment`
+  Defaults to `right`.
+- `ollamaCloudUsage.statusBarPriority`
+  Defaults to a low value so the item sits far to the right by default.
 
 ## Install as a local extension
 
@@ -42,13 +53,7 @@ Then in VS Code, use `Extensions: Install from VSIX...` and select the generated
 This extension scrapes the HTML from `https://ollama.com/settings`.
 If Ollama changes that page structure, parsing may fail and the extension will need an update.
 
-## Updating from Codex in VS Code
+## Wishlist
 
-Open this extension folder in VS Code and ask Codex to make changes such as:
-
-- "Add an output channel for debug logs"
-- "Add a command to open ollama.com/settings in the browser"
-- "Replace the HTML parser with a more robust parser"
-- "Add tests for the usage extraction regex"
-
-Because the extension is a normal TypeScript project, Codex can edit the files directly and help you iterate on it.
+- [ ] Show in the chat sidebar instead of the status bar. GPT-5.4 doesn't think it's possible.
+- [ ] Auto-refresh after every Ollama response. GPT-5.4 doesn't think it's possible.
