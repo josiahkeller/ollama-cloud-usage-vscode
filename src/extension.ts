@@ -17,6 +17,8 @@ const REFRESH_PROMPT_SCHEDULED = "Scheduled";
 type UsageResult = {
   session?: string;
   weekly?: string;
+  sessionResetIn?: string;
+  weeklyResetIn?: string;
 };
 
 class OllamaCloudUsageExtension {
@@ -343,6 +345,8 @@ class OllamaCloudUsageExtension {
     const showText = this.config.get<string>("showText", "both");
     const session = result.session ?? "?";
     const weekly = result.weekly ?? "?";
+    const sessionResetIn = result.sessionResetIn;
+    const weeklyResetIn = result.weeklyResetIn;
     const warnAtPercent = this.config.get<number>("warnAtPercent", 80);
 
     const sessionValue = Number.parseFloat(session);
@@ -372,6 +376,7 @@ class OllamaCloudUsageExtension {
         "",
         `- Session usage: **${session}**`,
         `- Weekly usage: **${weekly}**`,
+        this.formatResetSummary(sessionResetIn, weeklyResetIn),
         shouldWarn ? `- Warning threshold reached: **${warnAtPercent}%**` : undefined,
         "",
         this.getRefreshBehaviorMessage(),
@@ -418,17 +423,32 @@ class OllamaCloudUsageExtension {
   private parseUsageFromHtml(html: string): UsageResult {
     return {
       session: this.extractUsagePercent(html, "Session usage"),
-      weekly: this.extractUsagePercent(html, "Weekly usage")
+      weekly: this.extractUsagePercent(html, "Weekly usage"),
+      sessionResetIn: this.extractResetDuration(html, "Session usage"),
+      weeklyResetIn: this.extractResetDuration(html, "Weekly usage")
     };
   }
 
+  private formatResetSummary(sessionResetIn?: string, weeklyResetIn?: string): string | undefined {
+    const parts: string[] = [];
+
+    if (sessionResetIn) {
+      parts.push(`Session resets in ${sessionResetIn}.`);
+    }
+
+    if (weeklyResetIn) {
+      parts.push(`Week resets in ${weeklyResetIn}.`);
+    }
+
+    return parts.length > 0 ? `- ${parts.join(" ")}` : undefined;
+  }
+
   private extractUsagePercent(html: string, label: string): string | undefined {
-    const labelIndex = html.indexOf(label);
-    if (labelIndex === -1) {
+    const nearby = this.getNearbySection(html, label);
+    if (!nearby) {
       return undefined;
     }
 
-    const nearby = html.slice(labelIndex, labelIndex + 5000);
     const patterns = [
       /width:\s*([0-9.]+%)/i,
       /width:\s*calc\(\s*([0-9.]+%)\s*\)/i,
@@ -443,6 +463,30 @@ class OllamaCloudUsageExtension {
     }
 
     return undefined;
+  }
+
+  private extractResetDuration(html: string, label: string): string | undefined {
+    const nearby = this.getNearbySection(html, label);
+    if (!nearby) {
+      return undefined;
+    }
+
+    const localTimeMatch = nearby.match(/<div[^>]*class="[^"]*\blocal-time\b[^"]*"[^>]*>\s*([^<]+?)\s*<\/div>/i);
+    const resetText = localTimeMatch?.[1]?.replace(/\s+/g, " ").trim();
+    if (!resetText) {
+      return undefined;
+    }
+
+    return resetText.replace(/^Resets in\s+/i, "").trim() || undefined;
+  }
+
+  private getNearbySection(html: string, label: string): string | undefined {
+    const labelIndex = html.indexOf(label);
+    if (labelIndex === -1) {
+      return undefined;
+    }
+
+    return html.slice(labelIndex, labelIndex + 5000);
   }
 }
 
