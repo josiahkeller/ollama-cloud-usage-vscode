@@ -1,0 +1,102 @@
+{
+  "name": "ollama-cloud-usage",
+  "displayName": "Ollama Cloud Usage",
+  "description": "Shows current Ollama Cloud session and weekly usage in the VS Code status bar.",
+  "version": "0.0.1",
+  "publisher": "local-dev",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:ollamaCloudUsage.refresh",
+    "onCommand:ollamaCloudUsage.setCookie",
+    "onCommand:ollamaCloudUsage.clearCookie",
+    "onCommand:ollamaCloudUsage.openSettings"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "ollamaCloudUsage.refresh",
+        "title": "Ollama Cloud Usage: Refresh"
+      },
+      {
+        "command": "ollamaCloudUsage.setCookie",
+        "title": "Ollama Cloud Usage: Set Session Cookie"
+      },
+      {
+        "command": "ollamaCloudUsage.clearCookie",
+        "title": "Ollama Cloud Usage: Clear Session Cookie"
+      },
+      {
+        "command": "ollamaCloudUsage.openSettings",
+        "title": "Ollama Cloud Usage: Open Settings"
+      }
+    ],
+    "configuration": {
+      "title": "Ollama Cloud Usage",
+      "properties": {
+        "ollamaCloudUsage.refreshIntervalSeconds": {
+          "type": "number",
+          "default": 60,
+          "minimum": 10,
+          "description": "How often to refresh Ollama Cloud usage in seconds."
+        },
+        "ollamaCloudUsage.settingsUrl": {
+          "type": "string",
+          "default": "https://ollama.com/settings",
+          "description": "The Ollama settings page URL to scrape."
+        },
+        "ollamaCloudUsage.showText": {
+          "type": "string",
+          "enum": ["both", "session", "weekly", "compact"],
+          "default": "both",
+          "description": "Controls how much usage text is shown in the status bar."
+        },
+        "ollamaCloudUsage.statusBarAlignment": {
+          "type": "string",
+          "enum": ["left", "right"],
+          "default": "left",
+          "description": "Where to place the status bar item."
+        },
+        "ollamaCloudUsage.statusBarPriority": {
+          "type": "number",
+          "default": 100,
+          "description": "Status bar priority. Higher numbers are shown more prominently within the chosen side."
+        },
+        "ollamaCloudUsage.requestTimeoutMs": {
+          "type": "number",
+          "default": 15000,
+          "minimum": 1000,
+          "description": "HTTP request timeout in milliseconds."
+        },
+        "ollamaCloudUsage.warnAtPercent": {
+          "type": "number",
+          "default": 80,
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Show a warning icon when either usage value is at or above this percentage."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "package": "node esbuild.js --production",
+    "test": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/vscode": "^1.96.0",
+    "@vscode/test-cli": "^0.0.11",
+    "@vscode/test-electron": "^2.5.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.2"
+  }
+}
