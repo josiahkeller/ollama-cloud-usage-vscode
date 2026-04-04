@@ -343,30 +343,30 @@ class OllamaCloudUsageExtension {
 
   private updateStatusBar(result: UsageResult): void {
     const showText = this.config.get<string>("showText", "both");
-    const session = result.session ?? "?";
-    const weekly = result.weekly ?? "?";
+    const session = this.formatUsagePercent(result.session);
+    const weekly = this.formatUsagePercent(result.weekly);
     const sessionResetIn = result.sessionResetIn;
     const weeklyResetIn = result.weeklyResetIn;
     const warnAtPercent = this.config.get<number>("warnAtPercent", 80);
 
-    const sessionValue = Number.parseFloat(session);
-    const weeklyValue = Number.parseFloat(weekly);
+    const sessionValue = Number.parseFloat(result.session ?? "");
+    const weeklyValue = Number.parseFloat(result.weekly ?? "");
     const shouldWarn = [sessionValue, weeklyValue].some((value) => Number.isFinite(value) && value >= warnAtPercent);
-    const icon = shouldWarn ? "$(warning)" : "$(cloud)";
+    const icon = "$(robot)";
 
     switch (showText) {
       case "session":
-        this.statusBarItem.text = `${icon} Ollama S:${session}`;
+        this.statusBarItem.text = `${icon} S:${session}`;
         break;
       case "weekly":
-        this.statusBarItem.text = `${icon} Ollama W:${weekly}`;
+        this.statusBarItem.text = `${icon} W:${weekly}`;
         break;
       case "compact":
         this.statusBarItem.text = `${icon} ${session} · ${weekly}`;
         break;
       case "both":
       default:
-        this.statusBarItem.text = `${icon} Ollama S:${session} W:${weekly}`;
+        this.statusBarItem.text = `${icon} S:${session} W:${weekly}`;
         break;
     }
 
@@ -441,6 +441,19 @@ class OllamaCloudUsageExtension {
     }
 
     return parts.length > 0 ? `- ${parts.join(" ")}` : undefined;
+  }
+
+  private formatUsagePercent(value?: string): string {
+    if (!value) {
+      return "?";
+    }
+
+    const numericValue = Number.parseFloat(value);
+    if (!Number.isFinite(numericValue)) {
+      return value;
+    }
+
+    return `${Math.ceil(numericValue)}%`;
   }
 
   private extractUsagePercent(html: string, label: string): string | undefined {
