@@ -13,18 +13,37 @@ const MANUAL_REFRESH_INTERVAL_MINUTES = 0;
 const DEFAULT_STATUS_BAR_PRIORITY = 0;
 const REFRESH_PROMPT_MANUAL = "Manual";
 const REFRESH_PROMPT_SCHEDULED = "Scheduled";
+const CRITICAL_USAGE_PERCENT = 95;
+const WARNING_STATUS_COLOR = "#ff9500";
+const CRITICAL_STATUS_COLOR = "#ff3b30";
+const MINUTE_MS = 60 * 1000;
+const TEN_MINUTES_MS = 10 * MINUTE_MS;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_HOURS = 24;
+const RESET_REFRESH_DELAY_MS = 5 * 1000;
 
 type UsageResult = {
   session?: string;
   weekly?: string;
-  sessionResetIn?: string;
-  weeklyResetIn?: string;
+  sessionResetAt?: number;
+  weeklyResetAt?: number;
+};
+
+type LimitMetricState = {
+  atLimit: boolean;
+  resetAt?: number;
+};
+
+type LimitStateSnapshot = {
+  session: LimitMetricState;
+  weekly: LimitMetricState;
 };
 
 class OllamaCloudUsageExtension {
   private statusBarItem!: vscode.StatusBarItem;
   private refreshTimer: NodeJS.Timeout | undefined;
   private hasPromptedForRefreshIntervalThisSession = false;
+  private previousLimitState: LimitStateSnapshot | undefined;
 
   constructor(private readonly context: vscode.ExtensionContext) {}
 
@@ -35,7 +54,6 @@ class OllamaCloudUsageExtension {
     await this.ensureRefreshIntervalPreference();
     this.registerConfigWatcher();
     await this.refresh();
-    this.startTimer();
   }
 
   public dispose(): void {
@@ -105,29 +123,35 @@ class OllamaCloudUsageExtension {
         }
 
         await this.refresh();
-        this.startTimer();
       })
     );
   }
 
   private stopTimer(): void {
     if (this.refreshTimer) {
-      clearInterval(this.refreshTimer);
+      clearTimeout(this.refreshTimer);
       this.refreshTimer = undefined;
     }
   }
 
-  private startTimer(): void {
-    this.stopTimer();
-
+  private getBaseRefreshIntervalMs(): number {
     const minutes = this.getRefreshIntervalMinutes();
     if (minutes <= MANUAL_REFRESH_INTERVAL_MINUTES) {
+      return 0;
+    }
+
+    return minutes * MINUTE_MS;
+  }
+
+  private scheduleNextRefresh(delayMs = this.getBaseRefreshIntervalMs()): void {
+    this.stopTimer();
+    if (delayMs <= 0) {
       return;
     }
 
-    this.refreshTimer = setInterval(() => {
+    this.refreshTimer = setTimeout(() => {
       void this.refresh();
-    }, minutes * 60 * 1000);
+    }, delayMs);
   }
 
   private getRefreshIntervalMinutes(): number {
@@ -260,11 +284,12 @@ class OllamaCloudUsageExtension {
     }
 
     await this.refresh(true);
-    this.startTimer();
   }
 
   private async clearCookie(): Promise<void> {
     await this.context.secrets.delete(SECRET_KEY);
+    this.stopTimer();
+    this.previousLimitState = undefined;
     this.setMissingCookieStatusBar();
     vscode.window.showInformationMessage("Ollama session cookie cleared.");
   }
@@ -274,6 +299,8 @@ class OllamaCloudUsageExtension {
   }
 
   private setMissingCookieStatusBar(): void {
+    this.previousLimitState = undefined;
+    this.statusBarItem.color = undefined;
     this.statusBarItem.text = "$(key) Ollama: set cookie";
     this.statusBarItem.tooltip = this.createTooltip([
       "**Ollama Cloud Usage**",
@@ -294,12 +321,14 @@ class OllamaCloudUsageExtension {
 
   private async refresh(showMessages = false): Promise<void> {
     try {
+      this.stopTimer();
       const cookie = await this.getCookie();
       if (!cookie) {
         this.setMissingCookieStatusBar();
         return;
       }
 
+      this.statusBarItem.color = undefined;
       this.statusBarItem.text = "$(sync~spin) Ollama...";
       this.statusBarItem.tooltip = this.createTooltip([
         "**Ollama Cloud Usage**",
@@ -310,7 +339,15 @@ class OllamaCloudUsageExtension {
       ]);
 
       const result = await this.fetchUsage(cookie);
-      this.updateStatusBar(result);
+      const now = Date.now();
+      const resetNotificationMessage = this.getResetNotificationMessage(result, now);
+
+      this.updateStatusBar(result, now);
+      this.scheduleNextRefresh(this.getRefreshDelayMs(result, now));
+
+      if (resetNotificationMessage) {
+        vscode.window.showInformationMessage(resetNotificationMessage);
+      }
 
       if (showMessages) {
         vscode.window.showInformationMessage(
@@ -319,6 +356,7 @@ class OllamaCloudUsageExtension {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      this.statusBarItem.color = undefined;
       this.statusBarItem.text = "$(warning) Ollama error";
       this.statusBarItem.tooltip = this.createTooltip([
         "**Ollama Cloud Usage Error**",
@@ -334,6 +372,7 @@ class OllamaCloudUsageExtension {
         "- Ollama page layout changed",
         "- Network issue"
       ]);
+      this.scheduleNextRefresh();
 
       if (showMessages) {
         vscode.window.showErrorMessage(`Ollama Cloud Usage refresh failed: ${message}`);
@@ -341,18 +380,45 @@ class OllamaCloudUsageExtension {
     }
   }
 
-  private updateStatusBar(result: UsageResult): void {
+  private updateStatusBar(result: UsageResult, now = Date.now()): void {
     const showText = this.config.get<string>("showText", "both");
     const session = this.formatUsagePercent(result.session);
     const weekly = this.formatUsagePercent(result.weekly);
-    const sessionResetIn = result.sessionResetIn;
-    const weeklyResetIn = result.weeklyResetIn;
     const warnAtPercent = this.config.get<number>("warnAtPercent", 80);
+    const shouldMinimizeWhenAtUsageLimit = this.config.get<boolean>("minimizeWhenAtUsageLimit", false);
 
     const sessionValue = Number.parseFloat(result.session ?? "");
     const weeklyValue = Number.parseFloat(result.weekly ?? "");
-    const shouldWarn = [sessionValue, weeklyValue].some((value) => Number.isFinite(value) && value >= warnAtPercent);
+    const usageValues = [sessionValue, weeklyValue];
+    const shouldWarn = usageValues.some((value) => Number.isFinite(value) && value >= warnAtPercent);
+    const shouldShowCritical = usageValues.some(
+      (value) => Number.isFinite(value) && value >= CRITICAL_USAGE_PERCENT && value < 100
+    );
+    const isAtUsageLimit = usageValues.some((value) => Number.isFinite(value) && value >= 100);
     const icon = "$(robot)";
+
+    this.statusBarItem.color = isAtUsageLimit
+      ? undefined
+      : this.getUsageStatusColor(shouldWarn, shouldShowCritical);
+
+    if (shouldMinimizeWhenAtUsageLimit && isAtUsageLimit) {
+      this.statusBarItem.text = icon;
+      this.statusBarItem.tooltip = this.createTooltip(
+        [
+          "**Ollama Cloud Usage**",
+          "",
+          `- Session usage: **${session}**`,
+          `- Weekly usage: **${weekly}**`,
+          this.formatResetSummary(result.sessionResetAt, result.weeklyResetAt, now),
+          shouldWarn ? `- Warning threshold reached: **${warnAtPercent}%**` : undefined,
+          "",
+          this.getRefreshBehaviorMessage(),
+          "",
+          "If the values look wrong, your cookie may be expired or the page structure may have changed."
+        ].filter((line): line is string => line !== undefined)
+      );
+      return;
+    }
 
     switch (showText) {
       case "session":
@@ -376,7 +442,7 @@ class OllamaCloudUsageExtension {
         "",
         `- Session usage: **${session}**`,
         `- Weekly usage: **${weekly}**`,
-        this.formatResetSummary(sessionResetIn, weeklyResetIn),
+        this.formatResetSummary(result.sessionResetAt, result.weeklyResetAt, now),
         shouldWarn ? `- Warning threshold reached: **${warnAtPercent}%**` : undefined,
         "",
         this.getRefreshBehaviorMessage(),
@@ -424,23 +490,101 @@ class OllamaCloudUsageExtension {
     return {
       session: this.extractUsagePercent(html, "Session usage"),
       weekly: this.extractUsagePercent(html, "Weekly usage"),
-      sessionResetIn: this.extractResetDuration(html, "Session usage"),
-      weeklyResetIn: this.extractResetDuration(html, "Weekly usage")
+      sessionResetAt: this.extractResetTimestamp(html, "Session usage"),
+      weeklyResetAt: this.extractResetTimestamp(html, "Weekly usage")
     };
   }
 
-  private formatResetSummary(sessionResetIn?: string, weeklyResetIn?: string): string | undefined {
-    const parts: string[] = [];
-
-    if (sessionResetIn) {
-      parts.push(`Session resets in ${sessionResetIn}.`);
+  private getRefreshDelayMs(result: UsageResult, now = Date.now()): number {
+    const baseRefreshIntervalMs = this.getBaseRefreshIntervalMs();
+    if (baseRefreshIntervalMs <= 0) {
+      return 0;
     }
 
-    if (weeklyResetIn) {
-      parts.push(`Week resets in ${weeklyResetIn}.`);
+    const nextLimitRefreshAt = this.getNextLimitRefreshAt(result, now);
+    if (nextLimitRefreshAt === undefined) {
+      return baseRefreshIntervalMs;
+    }
+
+    return Math.max(0, nextLimitRefreshAt - now);
+  }
+
+  private getNextLimitRefreshAt(result: UsageResult, now: number): number | undefined {
+    const nextRefreshCandidates = [
+      this.getNextMetricLimitRefreshAt(result.session, result.sessionResetAt, now),
+      this.getNextMetricLimitRefreshAt(result.weekly, result.weeklyResetAt, now)
+    ].filter((value): value is number => value !== undefined);
+
+    if (nextRefreshCandidates.length === 0) {
+      return undefined;
+    }
+
+    return Math.min(...nextRefreshCandidates);
+  }
+
+  private getNextMetricLimitRefreshAt(usage: string | undefined, resetAt: number | undefined, now: number): number | undefined {
+    const usageValue = Number.parseFloat(usage ?? "");
+    if (!Number.isFinite(usageValue) || usageValue < 100 || resetAt === undefined || resetAt <= now) {
+      return undefined;
+    }
+
+    const remainingMs = resetAt - now;
+    const unitMs = remainingMs > HOUR_MS ? HOUR_MS : TEN_MINUTES_MS;
+    const nextBoundaryAt = this.getNextCountdownBoundaryAt(resetAt, now, unitMs);
+
+    return nextBoundaryAt >= resetAt ? resetAt + RESET_REFRESH_DELAY_MS : nextBoundaryAt;
+  }
+
+  private getNextCountdownBoundaryAt(resetAt: number, now: number, unitMs: number): number {
+    const remainingMs = resetAt - now;
+    if (remainingMs <= unitMs) {
+      return resetAt;
+    }
+
+    const boundaryCount = Math.ceil(remainingMs / unitMs) - 1;
+    return resetAt - boundaryCount * unitMs;
+  }
+
+  private formatResetSummary(sessionResetAt?: number, weeklyResetAt?: number, now = Date.now()): string | undefined {
+    const parts: string[] = [];
+
+    const sessionCountdown = this.formatRemainingTime(sessionResetAt, now);
+    if (sessionCountdown) {
+      parts.push(`Session resets in ${sessionCountdown}.`);
+    }
+
+    const weeklyCountdown = this.formatRemainingTime(weeklyResetAt, now);
+    if (weeklyCountdown) {
+      parts.push(`Week resets in ${weeklyCountdown}.`);
     }
 
     return parts.length > 0 ? `- ${parts.join(" ")}` : undefined;
+  }
+
+  private formatRemainingTime(resetAt: number | undefined, now: number): string | undefined {
+    if (resetAt === undefined || resetAt <= now) {
+      return undefined;
+    }
+
+    const roundedMinutes = Math.max(1, Math.ceil((resetAt - now) / MINUTE_MS));
+    if (roundedMinutes > DAY_HOURS * 60) {
+      const roundedHours = Math.ceil(roundedMinutes / 60);
+      const days = Math.floor(roundedHours / DAY_HOURS);
+      const hours = roundedHours % DAY_HOURS;
+
+      if (hours === 0) {
+        return `${days} ${this.pluralize(days, "day")}`;
+      }
+
+      return `${days} ${this.pluralize(days, "day")} ${hours} ${this.pluralize(hours, "hour")}`;
+    }
+
+    if (roundedMinutes > 60) {
+      const roundedHours = Math.ceil(roundedMinutes / 60);
+      return `${roundedHours} ${this.pluralize(roundedHours, "hour")}`;
+    }
+
+    return `${roundedMinutes} ${this.pluralize(roundedMinutes, "minute")}`;
   }
 
   private formatUsagePercent(value?: string): string {
@@ -454,6 +598,71 @@ class OllamaCloudUsageExtension {
     }
 
     return `${Math.ceil(numericValue)}%`;
+  }
+
+  private getUsageStatusColor(shouldWarn: boolean, shouldShowCritical: boolean): string | undefined {
+    if (shouldShowCritical) {
+      return CRITICAL_STATUS_COLOR;
+    }
+
+    if (shouldWarn) {
+      return WARNING_STATUS_COLOR;
+    }
+
+    return undefined;
+  }
+
+  private pluralize(count: number, singular: string): string {
+    return count === 1 ? singular : `${singular}s`;
+  }
+
+  private getResetNotificationMessage(result: UsageResult, now: number): string | undefined {
+    const currentLimitState = this.buildLimitStateSnapshot(result);
+    const sessionReset = this.didMetricReset(this.previousLimitState?.session, currentLimitState.session, now);
+    const weeklyReset = this.didMetricReset(this.previousLimitState?.weekly, currentLimitState.weekly, now);
+
+    this.previousLimitState = currentLimitState;
+
+    if (sessionReset && weeklyReset) {
+      return "Ollama usage reset: session and weekly.";
+    }
+
+    if (sessionReset) {
+      return "Ollama usage reset: session.";
+    }
+
+    if (weeklyReset) {
+      return "Ollama usage reset: weekly.";
+    }
+
+    return undefined;
+  }
+
+  private buildLimitStateSnapshot(result: UsageResult): LimitStateSnapshot {
+    return {
+      session: this.buildLimitMetricState(result.session, result.sessionResetAt),
+      weekly: this.buildLimitMetricState(result.weekly, result.weeklyResetAt)
+    };
+  }
+
+  private buildLimitMetricState(usage: string | undefined, resetAt: number | undefined): LimitMetricState {
+    const usageValue = Number.parseFloat(usage ?? "");
+    return {
+      atLimit: Number.isFinite(usageValue) && usageValue >= 100,
+      resetAt
+    };
+  }
+
+  private didMetricReset(previous: LimitMetricState | undefined, current: LimitMetricState, now: number): boolean {
+    if (!previous?.atLimit || previous.resetAt === undefined || previous.resetAt > now) {
+      return false;
+    }
+
+    if (!current.atLimit) {
+      return true;
+    }
+
+    return current.resetAt !== undefined && current.resetAt > previous.resetAt;
   }
 
   private extractUsagePercent(html: string, label: string): string | undefined {
@@ -478,19 +687,16 @@ class OllamaCloudUsageExtension {
     return undefined;
   }
 
-  private extractResetDuration(html: string, label: string): string | undefined {
+  private extractResetTimestamp(html: string, label: string): number | undefined {
     const nearby = this.getNearbySection(html, label);
     if (!nearby) {
       return undefined;
     }
 
-    const localTimeMatch = nearby.match(/<div[^>]*class="[^"]*\blocal-time\b[^"]*"[^>]*>\s*([^<]+?)\s*<\/div>/i);
-    const resetText = localTimeMatch?.[1]?.replace(/\s+/g, " ").trim();
-    if (!resetText) {
-      return undefined;
-    }
+    const timestampMatch = nearby.match(/<div[^>]*class="[^"]*\blocal-time\b[^"]*"[^>]*data-time="([^"]+)"/i);
+    const parsedTimestamp = timestampMatch?.[1] ? Date.parse(timestampMatch[1]) : Number.NaN;
 
-    return resetText.replace(/^Resets in\s+/i, "").trim() || undefined;
+    return Number.isFinite(parsedTimestamp) ? parsedTimestamp : undefined;
   }
 
   private getNearbySection(html: string, label: string): string | undefined {

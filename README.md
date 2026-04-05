@@ -6,6 +6,7 @@ A VS Code extension that shows current Ollama Cloud session and weekly usage in 
 
 - Adds a status bar item in VS Code, defaulting to the right side
 - Refreshes usage automatically on an interval in minutes, or manually when the interval is set to `0`
+- Can minimize to only the icon when usage reaches 100%
 - Lets you refresh manually
 - Prompts the first time you add a cookie so you can choose manual or scheduled refresh
 - Stores your `__Secure-session` cookie in VS Code SecretStorage
@@ -33,10 +34,24 @@ A VS Code extension that shows current Ollama Cloud session and weekly usage in 
 
 - `ollamaCloudUsage.refreshIntervalMinutes`
   Defaults to `5`. Set this to `0` to disable automatic refresh and require a click to update usage.
+- `ollamaCloudUsage.minimizeWhenAtUsageLimit`
+  When enabled, shows only the status bar icon when session or weekly usage is at `100%`.
 - `ollamaCloudUsage.statusBarAlignment`
   Defaults to `right`.
 - `ollamaCloudUsage.statusBarPriority`
   Defaults to a low value so the item sits far to the right by default.
+
+When session or weekly usage is at `100%`, automatic refresh switches to the matching reset timestamp for that capped metric:
+
+- hourly while reset is more than 1 hour away
+- every 10 minutes once reset is less than 1 hour away
+- one refresh at 5 seconds after reset
+
+After reset, automatic refresh returns to the normal configured interval.
+
+Tooltip reset countdowns are generated locally from the exact reset timestamp and use full words such as `2 days 3 hours`, `5 hours`, or `20 minutes`.
+
+The extension also shows an information notification when capped session and/or weekly usage resets.
 
 ## Install as a local extension
 

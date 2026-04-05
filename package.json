@@ -2,7 +2,7 @@
   "name": "ollama-cloud-usage",
   "displayName": "Ollama Cloud Usage",
   "description": "Shows current Ollama Cloud session and weekly usage in the VS Code status bar.",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "publisher": "local-dev",
   "license": "MIT",
   "engines": {
@@ -57,6 +57,11 @@
           "enum": ["both", "session", "weekly", "compact"],
           "default": "both",
           "description": "Controls how much usage text is shown in the status bar."
+        },
+        "ollamaCloudUsage.minimizeWhenAtUsageLimit": {
+          "type": "boolean",
+          "default": false,
+          "description": "When usage is at 100%, show only the status bar icon instead of the percentages."
         },
         "ollamaCloudUsage.statusBarAlignment": {
           "type": "string",
