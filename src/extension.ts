@@ -381,6 +381,10 @@ class OllamaCloudUsageExtension {
     const weekly = this.formatUsagePercent(result.weekly);
     const warnAtPercent = this.config.get<number>("warnAtPercent", 80);
     const shouldMinimizeWhenAtUsageLimit = this.config.get<boolean>("minimizeWhenAtUsageLimit", false);
+    const missingUsageDataMessage =
+      result.session && result.weekly
+        ? undefined
+        : "Some usage data could not be parsed. Your cookie may be expired or the page structure may have changed.";
 
     const sessionValue = Number.parseFloat(result.session ?? "");
     const weeklyValue = Number.parseFloat(result.weekly ?? "");
@@ -409,7 +413,7 @@ class OllamaCloudUsageExtension {
           "",
           this.getRefreshBehaviorMessage(),
           "",
-          "If the values look wrong, your cookie may be expired or the page structure may have changed."
+          missingUsageDataMessage
         ].filter((line): line is string => line !== undefined)
       );
       return;
@@ -442,7 +446,7 @@ class OllamaCloudUsageExtension {
         "",
         this.getRefreshBehaviorMessage(),
         "",
-        "If the values look wrong, your cookie may be expired or the page structure may have changed."
+        missingUsageDataMessage
       ].filter((line): line is string => line !== undefined)
     );
   }

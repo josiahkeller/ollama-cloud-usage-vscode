@@ -2,6 +2,8 @@
 
 A VS Code extension that shows current Ollama Cloud session and weekly usage in the status bar.
 
+![Screenshot](screenshot.png)
+
 ## What it does
 
 - Adds a status bar item in VS Code, defaulting to the right side
@@ -67,6 +69,11 @@ Then in VS Code, use `Extensions: Install from VSIX...` and select the generated
 
 This extension scrapes the HTML from `https://ollama.com/settings`.
 If Ollama changes that page structure, parsing may fail and the extension will need an update.
+
+## To do
+
+- [ ] Add coloredIcon setting that shows only an icon and turns yellow at 50%, orange at 70%, and red at 90%.
+- [ ] Auto-spaced refresh that triggers more frequently when numbers are changing, and backs off when they aren't.
 
 ## Wishlist
 

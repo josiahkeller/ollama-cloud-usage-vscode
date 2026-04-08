@@ -5,6 +5,10 @@
   "version": "0.0.2",
   "publisher": "local-dev",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/josiahkeller/ollama-cloud-usage-vscode.git"
+  },
   "engines": {
     "vscode": "^1.96.0"
   },
