@@ -349,11 +349,6 @@ class OllamaCloudUsageExtension {
         vscode.window.showInformationMessage(resetNotificationMessage);
       }
 
-      if (showMessages) {
-        vscode.window.showInformationMessage(
-          `Ollama usage refreshed${result.session || result.weekly ? "" : " (no usage values found)"}.`
-        );
-      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.statusBarItem.color = undefined;
